@@ -3,6 +3,7 @@ import json
 
 from rest_framework import serializers
 
+from apps.orders.models import Order, OrderItem
 from apps.products.models import Product
 from .models import ProductCustomization
 
@@ -14,9 +15,14 @@ class ProductCustomizationSerializer(serializers.ModelSerializer):
         read_only=True
     )
 
+    order_number = serializers.CharField(
+        source="order_item.order.order_number",
+        read_only=True
+    )
+
     def to_internal_value(self, data):
-        # Multipart requests send JSON fields as strings.
-        # Convert design_data into a Python dictionary.
+        # Multipart requests send JSON fields as strings in a QueryDict.
+        # Convert to a standard dict and parse design_data when needed.
         if hasattr(data, "get"):
             design_data = data.get("design_data")
 
@@ -28,7 +34,7 @@ class ProductCustomizationSerializer(serializers.ModelSerializer):
                         "design_data": "Invalid JSON format."
                     })
 
-                data = data.copy()
+                data = data.dict() if hasattr(data, "dict") else data.copy()
                 data["design_data"] = parsed_data
 
         return super().to_internal_value(data)
@@ -40,6 +46,8 @@ class ProductCustomizationSerializer(serializers.ModelSerializer):
             "id",
             "product",
             "product_name",
+            "order_item",
+            "order_number",
             "customization_name",
             "design_data",
             "logo_file",
@@ -54,13 +62,14 @@ class ProductCustomizationSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "product_name",
+            "order_number",
             "status",
             "created_at",
             "updated_at",
         ]
 
     def validate_product(self, product):
-        if not product.is_customizable:
+        if not product.is_customizable and not product.product_glb:
             raise serializers.ValidationError(
                 "This product does not support customization."
             )
@@ -75,10 +84,33 @@ class ProductCustomizationSerializer(serializers.ModelSerializer):
             getattr(self.instance, "product", None)
         )
 
-        if product and not product.is_customizable:
+        if product and not product.is_customizable and not product.product_glb:
             raise serializers.ValidationError({
                 "product": "This product does not support customization."
             })
+
+        request = self.context.get("request")
+        order_item = attrs.get(
+            "order_item",
+            getattr(self.instance, "order_item", None),
+        )
+
+        if order_item is not None:
+            if product and order_item.product_id != product.id:
+                raise serializers.ValidationError({
+                    "order_item": "Selected order item does not match this product."
+                })
+
+            if order_item.order.payment_status != Order.PaymentStatus.COMPLETED:
+                raise serializers.ValidationError({
+                    "order_item": "Payment must be completed before customizing this product."
+                })
+
+            if request and hasattr(request, "user") and getattr(request.user, "pk", None):
+                if order_item.order.customer_id != request.user.pk:
+                    raise serializers.ValidationError({
+                        "order_item": "You do not have access to this order item."
+                    })
 
         return attrs
 

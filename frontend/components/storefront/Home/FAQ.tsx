@@ -1,4 +1,5 @@
 "use client";
+import Button from "@/components/ui/Button";
 
 import { useState } from "react";
 
@@ -34,62 +35,77 @@ export default function FAQ() {
     const [activeIndex, setActiveIndex] = useState<number | null>(0);
 
     return (
-        <section className="bg-white px-6 py-24 md:px-10">
-
+        <section className="bg-[#FAF9F6] px-6 py-24 md:px-10">
             <div className="mx-auto max-w-4xl">
-
                 <div className="text-center">
+                    <div className="mb-4 inline-flex items-center gap-3">
+                        <span className="h-px w-8 bg-[#C6A15B]" />
+                        <p className="text-xs font-bold uppercase tracking-[0.3em] text-[#987537]">
+                            Need Assistance?
+                        </p>
+                        <span className="h-px w-8 bg-[#C6A15B]" />
+                    </div>
 
-                    <p className="text-sm font-bold uppercase tracking-[0.3em] text-[#b38b20]">
-                        Need Assistance?
-                    </p>
-
-                    <h2 className="mt-4 text-4xl font-bold text-[#171717] md:text-5xl">
+                    <h2 className="font-serif text-4xl font-medium text-[#171717] md:text-5xl">
                         Frequently Asked Questions
                     </h2>
 
-                    <p className="mt-5 text-gray-500">
-                        Find answers to common questions about our awards
-                        and services.
+                    <p className="mt-5 text-[#6E6A61]">
+                        Find answers to common questions about our awards,
+                        customization, and artist consultations.
                     </p>
-
                 </div>
 
-                <div className="mt-12 divide-y divide-gray-200 border-y border-gray-200">
-
-                    {questions.map((item, index) => (
-                        <div key={item.question}>
-
-                            <button
-                                type="button"
-                                onClick={() =>
-                                    setActiveIndex(
-                                        activeIndex === index ? null : index
-                                    )
-                                }
-                                aria-expanded={activeIndex === index}
-                                className="flex w-full items-center justify-between gap-6 py-6 text-left"
+                <div className="mt-12 space-y-3">
+                    {questions.map((item, index) => {
+                        const isOpen = activeIndex === index;
+                        return (
+                            <div
+                                key={item.question}
+                                className={`overflow-hidden rounded-2xl border bg-white transition-all duration-200 ${
+                                    isOpen
+                                        ? "border-[#D4AF37] shadow-[0_12px_30px_rgba(23,23,23,0.06)]"
+                                        : "border-[#E6E1D6] hover:border-[#C6A15B]/60"
+                                }`}
                             >
+                                <Button
+                                    type="button"
+                                    onClick={() =>
+                                        setActiveIndex(isOpen ? null : index)
+                                    }
+                                    aria-expanded={isOpen}
+                                    className="flex w-full items-center justify-between gap-6 px-6 py-5 text-left"
+                                >
+                                    <div className="flex items-center gap-4">
+                                        <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#F5F1E7] text-xs font-bold text-[#987537]">
+                                            {String(index + 1).padStart(2, "0")}
+                                        </span>
+                                        <span className="font-semibold text-[#171717]">
+                                            {item.question}
+                                        </span>
+                                    </div>
 
-                                <span className="font-semibold text-[#171717]">
-                                    {item.question}
-                                </span>
+                                    <span
+                                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-base transition-colors ${
+                                            isOpen
+                                                ? "border-[#D4AF37] bg-[#171717] text-[#E6C77E]"
+                                                : "border-[#E6E1D6] text-[#987537]"
+                                        }`}
+                                    >
+                                        {isOpen ? "−" : "+"}
+                                    </span>
+                                </Button>
 
-                                <span className="text-xl text-[#b38b20]">
-                                    {activeIndex === index ? "−" : "+"}
-                                </span>
-
-                            </button>
-
-                            {activeIndex === index && (
-                                <p className="max-w-3xl pb-6 text-sm leading-7 text-gray-500">
-                                    {item.answer}
-                                </p>
-                            )}
-
-                        </div>
-                    ))}
-
+                                {isOpen && (
+                                    <div className="border-t border-[#F1EDE4] px-6 pb-6 pt-4">
+                                        <p className="max-w-3xl pl-11 text-sm leading-7 text-[#6E6A61]">
+                                            {item.answer}
+                                        </p>
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })}
                 </div>
             </div>
         </section>

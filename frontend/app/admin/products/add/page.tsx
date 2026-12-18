@@ -1,8 +1,5 @@
-
-import AddProductForm from "./AddProductForm";
-
-export const instant = false;
+import ProductForm from "../components/ProductForm";
 
 export default function AddProductPage() {
-    return <AddProductForm />;
+  return <ProductForm mode="create" />;
 }

@@ -1,66 +1,100 @@
-import Link from "next/link";
+
+import Image from "next/image";
 
 export default function AboutSection() {
     return (
-        <section className="bg-white px-6 py-24 md:px-10">
+        <section className="about-hero relative isolate min-h-[680px] overflow-hidden bg-black px-5 py-20 sm:min-h-[740px] sm:px-8 sm:py-24">
 
-            <div className="mx-auto grid max-w-7xl gap-12 md:grid-cols-2 md:items-center">
+            {/* BACKGROUND VIDEO */}
+            <video
+                autoPlay
+                muted
+                loop
+                playsInline
+                preload="metadata"
+                poster="/images/about-us.jpg"
+                className="about-video absolute inset-0 -z-20 h-full w-full object-cover"
+            >
+                <source
+                    src="/images/About.mp4"
+                    type="video/mp4"
+                />
+            </video>
 
-                <div className="relative flex min-h-[400px] items-center justify-center overflow-hidden bg-[#171717] p-10 text-center">
+            {/* CINEMATIC OVERLAYS */}
+            <div className="absolute inset-0 -z-10 bg-black/65" />
 
-                    <div className="absolute inset-6 border border-[#d4af37]/50" />
+            <div className="absolute inset-0 -z-10 bg-gradient-to-b from-black/65 via-black/55 to-black/90" />
 
-                    <div className="relative">
+            <div className="about-light absolute inset-0 -z-10" />
 
-                        <p className="text-sm font-bold uppercase tracking-[0.3em] text-[#d4af37]">
-                            Awards Central Philippines
-                        </p>
+            {/* MAIN CONTENT */}
+            <div className="relative mx-auto flex min-h-[540px] max-w-6xl flex-col items-center justify-center text-center sm:min-h-[590px]">
 
-                        <h3 className="mt-6 text-5xl font-bold text-white md:text-6xl">
-                            For Our
-                            <span className="block text-[#d4af37]">
-                                Winners.
-                            </span>
-                        </h3>
+                {/* EYEBROW */}
+                <div className="about-eyebrow mb-7 flex items-center gap-4">
+                    <span className="h-px w-8 bg-[#D6B574]/70 sm:w-12" />
 
-                        <p className="mt-5 text-sm tracking-widest text-white/60">
-                            CELEBRATING EXCELLENCE SINCE 2018
-                        </p>
+                    <p className="text-[9px] font-semibold uppercase tracking-[0.4em] text-[#D6B574] sm:text-[10px]">
+                        Awards Central Philippines
+                    </p>
 
+                    <span className="h-px w-8 bg-[#D6B574]/70 sm:w-12" />
+                </div>
+
+                {/* HEADLINE */}
+                <div className="w-full">
+                    <p className="about-title text-3xl font-light italic leading-tight tracking-[-0.045em] text-white sm:text-4xl md:text-5xl lg:text-6xl">
+                        This is the new era of
+                    </p>
+
+                    <div className="about-awards-wrap mt-3 overflow-hidden py-2">
+                        <h2 className="awards-premium text-6xl font-extrabold uppercase leading-none tracking-[-0.055em] sm:text-7xl md:text-8xl lg:text-[108px]">
+                            AWARDS
+                        </h2>
                     </div>
                 </div>
 
-                <div>
+                {/* GOLD DIVIDER */}
+                <div className="about-divider my-9 flex items-center gap-3 sm:my-11">
+                    <span className="h-px w-10 bg-[#D6B574]/30" />
+                    <span className="h-1 w-1 rotate-45 bg-[#D6B574]" />
+                    <span className="h-px w-10 bg-[#D6B574]/30" />
+                </div>
 
-                    <p className="text-sm font-bold uppercase tracking-[0.3em] text-[#b38b20]">
-                        Get to Know Us
+                {/* DESCRIPTION */}
+                <div className="max-w-4xl px-2">
+                    <p className="about-description text-sm leading-7 text-white/80 sm:text-base md:text-lg">
+                        Awards Central Philippines, Inc. manufactures awards
+                        that celebrate dedication and mirror the worth of
+                        every winner&apos;s achievement. Made for you, and
+                        made for those who earned it.
                     </p>
 
-                    <h2 className="mt-4 text-4xl font-bold text-[#171717] md:text-5xl">
-                        Every Achievement Deserves to Be Celebrated.
-                    </h2>
-
-                    <p className="mt-7 leading-8 text-gray-600">
-                        Awards Central Philippines, Inc. is dedicated to
-                        creating recognition awards that honor excellence,
-                        achievement, and meaningful milestones.
+                    <p className="about-spotlight mt-7 text-sm leading-7 text-white/80 sm:text-base">
+                        At Awards Central, we truly put the{" "}
+                        <span className="font-medium text-[#D6B574]">
+                            spotlight
+                        </span>{" "}
+                        on you.
                     </p>
+                </div>
 
-                    <p className="mt-5 leading-8 text-gray-600">
-                        Through craftsmanship, quality materials, and
-                        customization, we help businesses, organizations,
-                        schools, and event organizers celebrate success.
-                    </p>
-
-                    <Link
-                        href="/about-us"
-                        className="mt-9 inline-flex items-center gap-3 border-b-2 border-[#d4af37] pb-2 text-sm font-bold text-gray-600 uppercase tracking-wider transition hover:text-[#b38b20]"
-                    >
-                        Learn More About Us →
-                    </Link>
-
+                {/* FOR THE WIN ARTWORK */}
+                <div className="about-artwork relative mt-8 h-[105px] w-[280px] sm:mt-10 sm:h-[125px] sm:w-[370px] md:h-[145px] md:w-[440px]">
+                    <Image
+                        src="/images/ftw.png"
+                        alt="For The Win"
+                        fill
+                        priority
+                        sizes="(max-width: 640px) 280px, (max-width: 768px) 370px, 440px"
+                        className="object-contain"
+                    />
                 </div>
             </div>
+
+            {/* BOTTOM ACCENT */}
+            <div className="absolute bottom-0 left-0 h-px w-full bg-gradient-to-r from-transparent via-[#D6B574]/60 to-transparent" />
         </section>
     );
 }

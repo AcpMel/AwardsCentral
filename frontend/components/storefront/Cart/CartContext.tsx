@@ -1,13 +1,16 @@
-
 "use client";
 
 import {
     createContext,
+    useCallback,
     useContext,
     useEffect,
+    useMemo,
     useState,
     type ReactNode,
 } from "react";
+
+import { useCustomerAuth } from "@/components/auth/hooks/useCustomerAuth";
 import type { Product } from "@/types/product";
 
 export interface CartItem {
@@ -18,52 +21,83 @@ export interface CartItem {
 interface CartContextType {
     cartItems: CartItem[];
     cartCount: number;
+    isCartOpen: boolean;
     addToCart: (product: Product) => void;
     removeFromCart: (productId: number) => void;
     updateQuantity: (productId: number, quantity: number) => void;
     clearCart: () => void;
+    openCart: () => void;
+    closeCart: () => void;
 }
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
-const CART_STORAGE_KEY = "awardscentral_cart";
+const LEGACY_CART_STORAGE_KEY = "awardscentral_cart";
 
 export function CartProvider({ children }: { children: ReactNode }) {
-    const [cartItems, setCartItems] = useState<CartItem[]>([]);
-    const [isInitialized, setIsInitialized] = useState(false);
+    const {
+        customer,
+        isAuthenticated,
+        isLoading: authLoading,
+    } = useCustomerAuth();
 
-    // Load cart from localStorage when the app starts.
-    useEffect(() => {
-        try {
-            const savedCart = localStorage.getItem(CART_STORAGE_KEY);
-
-            if (savedCart) {
-                const parsedCart: CartItem[] = JSON.parse(savedCart);
-                setCartItems(parsedCart);
-            }
-        } catch (error) {
-            console.error("Unable to load cart:", error);
-        } finally {
-            setIsInitialized(true);
+    const storageKey = useMemo(() => {
+        if (authLoading) return null;
+        if (isAuthenticated && customer) {
+            const accountKey =
+                customer.id !== undefined && customer.id !== null
+                    ? String(customer.id)
+                    : customer.email.toLowerCase();
+            return `awardscentral_cart_customer_${accountKey}`;
         }
-    }, []);
+        return "awardscentral_cart_guest";
+    }, [authLoading, isAuthenticated, customer]);
 
-    // Save cart whenever its contents change.
+    const [cartItems, setCartItems] = useState<CartItem[]>([]);
+    const [loadedKey, setLoadedKey] = useState<string | null>(null);
+    const [isCartOpen, setIsCartOpen] = useState(false);
+
+    // Load the active account's own cart whenever the authenticated account changes.
     useEffect(() => {
-        if (!isInitialized) return;
+        if (!storageKey) return;
+
+        const timer = window.setTimeout(() => {
+            try {
+                localStorage.removeItem(LEGACY_CART_STORAGE_KEY);
+                const savedCart = localStorage.getItem(storageKey);
+
+                if (savedCart) {
+                    const parsedCart: CartItem[] = JSON.parse(savedCart);
+                    setCartItems(Array.isArray(parsedCart) ? parsedCart : []);
+                } else {
+                    setCartItems([]);
+                }
+            } catch (error) {
+                console.error("Unable to load cart:", error);
+                setCartItems([]);
+            } finally {
+                setLoadedKey(storageKey);
+            }
+        }, 0);
+
+        return () => window.clearTimeout(timer);
+    }, [storageKey]);
+
+    // Persist cart changes only to the currently loaded account's storage key.
+    useEffect(() => {
+        if (!storageKey || loadedKey !== storageKey) return;
 
         try {
-            localStorage.setItem(
-                CART_STORAGE_KEY,
-                JSON.stringify(cartItems)
-            );
+            localStorage.setItem(storageKey, JSON.stringify(cartItems));
         } catch (error) {
             console.error("Unable to save cart:", error);
         }
-    }, [cartItems, isInitialized]);
+    }, [cartItems, storageKey, loadedKey]);
 
-    // Add product or increase its quantity if already in cart.
-    const addToCart = (product: Product) => {
+    const addToCart = useCallback((product: Product) => {
+        if (product.is_import && Number(product.stocks) <= 0) {
+            return;
+        }
         setCartItems((currentItems) => {
             const existingItem = currentItems.find(
                 (item) => item.product.id === product.id
@@ -72,7 +106,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
             if (existingItem) {
                 return currentItems.map((item) =>
                     item.product.id === product.id
-                        ? { ...item, quantity: item.quantity + 1 }
+                        ? {
+                              ...item,
+                              quantity: item.quantity + 1,
+                          }
                         : item
                 );
             }
@@ -85,53 +122,65 @@ export function CartProvider({ children }: { children: ReactNode }) {
                 },
             ];
         });
-    };
+    }, []);
 
-    // Remove a product from the cart.
-    const removeFromCart = (productId: number) => {
+    const removeFromCart = useCallback((productId: number) => {
         setCartItems((currentItems) =>
-            currentItems.filter(
-                (item) => item.product.id !== productId
-            )
+            currentItems.filter((item) => item.product.id !== productId)
         );
-    };
+    }, []);
 
-    // Update product quantity.
-    const updateQuantity = (productId: number, quantity: number) => {
-        if (quantity <= 0) {
-            removeFromCart(productId);
-            return;
-        }
+    const updateQuantity = useCallback(
+        (productId: number, quantity: number) => {
+            if (quantity <= 0) {
+                removeFromCart(productId);
+                return;
+            }
 
-        setCartItems((currentItems) =>
-            currentItems.map((item) =>
-                item.product.id === productId
-                    ? { ...item, quantity }
-                    : item
-            )
-        );
-    };
-
-    // Empty the entire cart.
-    const clearCart = () => {
-        setCartItems([]);
-    };
-
-    // Total number of individual products in the cart.
-    const cartCount = cartItems.reduce(
-        (total, item) => total + item.quantity,
-        0
+            setCartItems((currentItems) =>
+                currentItems.map((item) =>
+                    item.product.id === productId
+                        ? { ...item, quantity }
+                        : item
+                )
+            );
+        },
+        [removeFromCart]
     );
+
+    const clearCart = useCallback(() => {
+        setCartItems([]);
+        if (storageKey) {
+            try {
+                localStorage.removeItem(storageKey);
+            } catch (error) {
+                console.error("Unable to clear cart:", error);
+            }
+        }
+    }, [storageKey]);
+
+    const openCart = useCallback(() => setIsCartOpen(true), []);
+
+    const closeCart = useCallback(() => setIsCartOpen(false), []);
+
+    const isInitialized = Boolean(storageKey && loadedKey === storageKey);
+
+    const cartCount = isInitialized
+        ? cartItems.reduce((total, item) => total + item.quantity, 0)
+        : 0;
 
     return (
         <CartContext.Provider
             value={{
-                cartItems,
+                cartItems: isInitialized ? cartItems : [],
                 cartCount,
+                isCartOpen,
                 addToCart,
                 removeFromCart,
                 updateQuantity,
                 clearCart,
+                openCart,
+                closeCart,
             }}
         >
             {children}

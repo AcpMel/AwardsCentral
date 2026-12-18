@@ -18,11 +18,14 @@ export default function ProductDetailsPage({ params }: PageProps) {
     return (
         <Suspense
             fallback={
-                <main className="flex min-h-screen items-center justify-center bg-[#f8f8f8]">
-                    <p className="text-gray-500">
-                        Loading product details...
-                    </p>
-                </main>
+                <div className="flex min-h-screen items-center justify-center">
+                    <div className="text-center">
+                        <div className="mx-auto h-10 w-10 animate-spin rounded-full border-4 border-gray-300 border-t-black" />
+                        <p className="mt-4 text-sm text-gray-500">
+                            Loading product details...
+                        </p>
+                    </div>
+                </div>
             }
         >
             <ProductDetailsContent params={params} />

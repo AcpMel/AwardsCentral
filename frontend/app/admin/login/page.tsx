@@ -1,9 +1,14 @@
-"use client";
 
-import { FormEvent, useState } from "react";
+"use client";
+import Button from "@/components/ui/Button";
+
+import { FormEvent, useCallback, useState } from "react";
 import { useRouter } from "next/navigation";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL;
+import TurnstileWidget from "@/components/security/TurnstileWidget";
+import GoogleSignInButton from "@/components/auth/GoogleSignInButton";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api";
 
 type AuthMode = "login" | "signup";
 
@@ -12,18 +17,26 @@ interface Profile {
   email: string;
   first_name: string;
   last_name: string;
-  phone_number: string | null;
+  phone_number?: string | null;
   is_staff: boolean;
   is_superuser: boolean;
+  permissions?: string[];
 }
 
-function getErrorMessage(data: any): string {
-  if (typeof data?.detail === "string") {
-    return data.detail;
+interface AdminLoginResponse {
+  access: string;
+  refresh: string;
+  user: Profile;
+}
+
+function getErrorMessage(data: unknown): string {
+  if (data && typeof data === "object" && "detail" in data) {
+    const detail = (data as { detail?: unknown }).detail;
+    if (typeof detail === "string") return detail;
   }
 
   if (typeof data === "object" && data !== null) {
-    return Object.entries(data)
+    return Object.entries(data as Record<string, unknown>)
       .map(([field, messages]) => {
         const message = Array.isArray(messages)
           ? messages.join(" ")
@@ -55,10 +68,28 @@ export default function AdminLoginPage() {
   const [phoneNumber, setPhoneNumber] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
 
+  // Turnstile state
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileKey, setTurnstileKey] = useState(0);
+
+  const handleTurnstileVerify = useCallback((token: string) => {
+    setTurnstileToken(token);
+    setError("");
+  }, []);
+
+  const resetTurnstile = () => {
+    setTurnstileToken("");
+    setTurnstileKey((previous) => previous + 1);
+  };
+
   const resetMessages = () => {
     setError("");
     setSuccess("");
   };
+
+  // =====================================================
+  // ADMIN LOGIN
+  // =====================================================
 
   const handleLogin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -69,11 +100,15 @@ export default function AdminLoginPage() {
       return;
     }
 
+    if (!turnstileToken) {
+      setError("Please complete the security verification.");
+      return;
+    }
+
     setLoading(true);
 
     try {
-      // Step 1: Authenticate with Django JWT.
-      const loginResponse = await fetch(`${API_URL}/auth/login/`, {
+      const loginResponse = await fetch(`${API_URL}/auth/admin/login/`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -81,10 +116,11 @@ export default function AdminLoginPage() {
         body: JSON.stringify({
           email: email.trim().toLowerCase(),
           password,
+          turnstile_token: turnstileToken,
         }),
       });
 
-      const loginData = await loginResponse.json();
+      const loginData = await loginResponse.json() as Partial<AdminLoginResponse>;
 
       if (!loginResponse.ok) {
         throw new Error(getErrorMessage(loginData));
@@ -92,41 +128,36 @@ export default function AdminLoginPage() {
 
       const accessToken = loginData.access;
       const refreshToken = loginData.refresh;
+      const admin = loginData.user;
 
-      if (!accessToken) {
-        throw new Error("Authentication token was not returned.");
+      if (!accessToken || !refreshToken) {
+        throw new Error(
+          "Administrator authentication tokens were not returned.",
+        );
       }
 
-      // Step 2: Check whether the account is an administrator.
-      const profileResponse = await fetch(`${API_URL}/auth/profile/`, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-        cache: "no-store",
-      });
-
-      const profileData: Profile = await profileResponse.json();
-
-      if (!profileResponse.ok) {
-        throw new Error(getErrorMessage(profileData));
+      if (!admin) {
+        throw new Error(
+          "Administrator account information was not returned.",
+        );
       }
 
-      // Step 3: Reject regular customer accounts.
-      if (!profileData.is_staff) {
+      if (!admin.is_staff && !admin.is_superuser) {
         throw new Error(
           "This account does not have administrator access. Please contact an authorized administrator.",
         );
       }
 
-      // Step 4: Store the tokens only after staff verification.
-      localStorage.setItem("awardscentral_admin_access", accessToken);
+      localStorage.setItem(
+        "awardscentral_admin_access",
+        accessToken,
+      );
 
-      if (refreshToken) {
-        localStorage.setItem("awardscentral_admin_refresh", refreshToken);
-      }
+      localStorage.setItem(
+        "awardscentral_admin_refresh",
+        refreshToken,
+      );
 
-      // Step 5: Redirect to the admin products page.
       router.push("/admin");
     } catch (err) {
       setError(
@@ -134,10 +165,55 @@ export default function AdminLoginPage() {
           ? err.message
           : "Unable to log in. Please try again.",
       );
+
+      resetTurnstile();
     } finally {
       setLoading(false);
     }
   };
+
+  const handleGoogleLogin = async (credential: string) => {
+    if (!API_URL) {
+      setError("API URL is not configured.");
+      return;
+    }
+
+    resetMessages();
+    setLoading(true);
+
+    try {
+      const response = await fetch(`${API_URL}/auth/admin/google/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credential }),
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(getErrorMessage(data));
+      }
+
+      if (!data.access || !data.refresh || !data.user) {
+        throw new Error("Administrator authentication tokens were not returned.");
+      }
+
+      if (!data.user.is_staff && !data.user.is_superuser) {
+        throw new Error("This account does not have administrator access. Please contact an authorized administrator.");
+      }
+
+      localStorage.setItem("awardscentral_admin_access", data.access);
+      localStorage.setItem("awardscentral_admin_refresh", data.refresh);
+      router.push("/admin");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Google sign-in failed. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // =====================================================
+  // ACCOUNT REGISTRATION
+  // =====================================================
 
   const handleSignup = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -145,6 +221,11 @@ export default function AdminLoginPage() {
 
     if (!API_URL) {
       setError("API URL is not configured.");
+      return;
+    }
+
+    if (!turnstileToken) {
+      setError("Please complete the security verification.");
       return;
     }
 
@@ -161,7 +242,7 @@ export default function AdminLoginPage() {
     setLoading(true);
 
     try {
-      const response = await fetch(`${API_URL}/auth/signup/`, {
+      const response = await fetch(`${API_URL}/auth/admin/signup/`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -173,6 +254,7 @@ export default function AdminLoginPage() {
           first_name: firstName.trim(),
           last_name: lastName.trim(),
           phone_number: phoneNumber.trim(),
+          turnstile_token: turnstileToken,
         }),
       });
 
@@ -186,7 +268,6 @@ export default function AdminLoginPage() {
         "Account created successfully! Your account is a regular account and does not have administrator access. An authorized administrator must grant staff access before you can log in here.",
       );
 
-      // Clear registration fields.
       setFirstName("");
       setLastName("");
       setPhoneNumber("");
@@ -194,31 +275,47 @@ export default function AdminLoginPage() {
       setPassword("");
       setPasswordConfirm("");
 
-      // Return to login.
+      resetTurnstile();
       setMode("login");
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Unable to create your account.",
+        err instanceof Error
+          ? err.message
+          : "Unable to create your account.",
       );
+
+      resetTurnstile();
     } finally {
       setLoading(false);
     }
   };
+
+  // =====================================================
+  // SWITCH AUTHENTICATION MODE
+  // =====================================================
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
     resetMessages();
     setPassword("");
     setPasswordConfirm("");
+    resetTurnstile();
   };
 
+  // =====================================================
+  // UI
+  // =====================================================
+
   return (
-    <main className="min-h-screen bg-[#111111] flex items-center justify-center px-4 py-10">
+    <main className="admin-shell min-h-screen bg-[#111111] flex items-center justify-center px-4 py-10">
       <div className="w-full max-w-md">
+
         {/* BRAND */}
         <div className="text-center mb-8">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-full border border-[#D4AF37] mb-4">
-            <span className="text-[#D4AF37] text-2xl font-bold">AC</span>
+            <span className="text-[#D4AF37] text-2xl font-bold">
+              AC
+            </span>
           </div>
 
           <h1 className="text-3xl font-bold text-white tracking-wide">
@@ -231,10 +328,11 @@ export default function AdminLoginPage() {
         </div>
 
         {/* AUTH CARD */}
-        <div className="bg-white rounded-2xl shadow-2xl p-7 sm:p-9">
+        <div className="bg-white border border-white/[0.08] rounded-2xl shadow-2xl p-7 sm:p-9">
+
           {/* TABS */}
           <div className="grid grid-cols-2 border-b border-gray-200 mb-7">
-            <button
+            <Button
               type="button"
               onClick={() => switchMode("login")}
               className={`pb-3 text-sm font-semibold transition ${
@@ -244,9 +342,9 @@ export default function AdminLoginPage() {
               }`}
             >
               ADMIN LOGIN
-            </button>
+            </Button>
 
-            <button
+            <Button
               type="button"
               onClick={() => switchMode("signup")}
               className={`pb-3 text-sm font-semibold transition ${
@@ -256,12 +354,14 @@ export default function AdminLoginPage() {
               }`}
             >
               CREATE ACCOUNT
-            </button>
+            </Button>
           </div>
 
           <div className="mb-6">
             <h2 className="text-2xl font-bold text-gray-900">
-              {mode === "login" ? "Welcome Back" : "Create an Account"}
+              {mode === "login"
+                ? "Welcome Back"
+                : "Create an Account"}
             </h2>
 
             <p className="text-sm text-gray-500 mt-2">
@@ -287,7 +387,9 @@ export default function AdminLoginPage() {
 
           {/* LOGIN FORM */}
           {mode === "login" && (
+            <>
             <form onSubmit={handleLogin} className="space-y-5">
+
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-2">
                   Email Address
@@ -320,29 +422,58 @@ export default function AdminLoginPage() {
                     className="w-full rounded-lg border border-gray-300 px-4 py-3 pr-20 text-gray-900 outline-none transition focus:border-[#D4AF37] focus:ring-2 focus:ring-[#D4AF37]/20"
                   />
 
-                  <button
+                  <Button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-semibold text-gray-500 hover:text-gray-900"
                   >
                     {showPassword ? "HIDE" : "SHOW"}
-                  </button>
+                  </Button>
                 </div>
               </div>
 
-              <button
+              {/* TURNSTILE */}
+              <div className="rounded-xl border border-gray-200 bg-gray-50 p-3">
+                <p className="mb-3 text-center text-xs font-semibold text-gray-700">
+                  Security Verification
+                </p>
+
+                <TurnstileWidget
+                  key={`admin-login-${turnstileKey}`}
+                  action="admin_login"
+                  onVerify={handleTurnstileVerify}
+                />
+              </div>
+
+              <Button
                 type="submit"
-                disabled={loading}
+                disabled={loading || !turnstileToken}
                 className="w-full rounded-lg bg-[#D4AF37] py-3.5 font-bold text-black transition hover:bg-[#c29d2f] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {loading ? "PLEASE WAIT..." : "SIGN IN"}
-              </button>
+                {loading
+                  ? "PLEASE WAIT..."
+                  : "SIGN IN"}
+              </Button>
             </form>
+            <div className="my-5 flex items-center gap-3" aria-hidden="true">
+              <div className="h-px flex-1 bg-gray-200" />
+              <span className="text-xs font-medium uppercase tracking-wide text-gray-400">or</span>
+              <div className="h-px flex-1 bg-gray-200" />
+            </div>
+            <GoogleSignInButton
+              label="Continue with Google"
+              theme="light"
+              disabled={loading}
+              onCredential={handleGoogleLogin}
+              onError={setError}
+            />
+            </>
           )}
 
           {/* SIGNUP FORM */}
           {mode === "signup" && (
             <form onSubmit={handleSignup} className="space-y-4">
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">
@@ -457,16 +588,32 @@ export default function AdminLoginPage() {
                 be approved by an existing administrator.
               </div>
 
-              <button
+              {/* TURNSTILE */}
+              <div className="rounded-xl border border-gray-200 bg-gray-50 p-3">
+                <p className="mb-3 text-center text-xs font-semibold text-gray-700">
+                  Security Verification
+                </p>
+
+                <TurnstileWidget
+                  key={`admin-signup-${turnstileKey}`}
+                  action="admin_signup"
+                  onVerify={handleTurnstileVerify}
+                />
+              </div>
+
+              <Button
                 type="submit"
-                disabled={loading}
+                disabled={loading || !turnstileToken}
                 className="w-full rounded-lg bg-[#D4AF37] py-3.5 font-bold text-black transition hover:bg-[#c29d2f] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {loading ? "CREATING ACCOUNT..." : "CREATE ACCOUNT"}
-              </button>
+                {loading
+                  ? "CREATING ACCOUNT..."
+                  : "CREATE ACCOUNT"}
+              </Button>
             </form>
           )}
         </div>
+
         <p className="text-xs text-gray-500 text-center">
           © 2026 Awards Central. All rights reserved.
         </p>

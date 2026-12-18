@@ -1,5 +1,6 @@
 
 "use client";
+import Button from "@/components/ui/Button";
 
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, RefObject } from "react";
@@ -62,17 +63,56 @@ interface Product {
 
 interface ProductCustomizerProps {
     product: Product;
-    onSave?: (customization: ProductCustomization) => void;
+    onSave?: (
+        customization: ProductCustomization,
+        previewBlob?: Blob | null
+    ) => void | Promise<void>;
+}
+
+function CanvasSnapshotBridge({
+    captureRef,
+}: {
+    captureRef: RefObject<(() => Promise<Blob | null>) | null>;
+}) {
+    const { gl, scene, camera } = useThree();
+
+    useEffect(() => {
+        captureRef.current = () =>
+            new Promise((resolve) => {
+                gl.render(scene, camera);
+                gl.domElement.toBlob((blob) => resolve(blob), "image/png");
+            });
+
+        return () => {
+            captureRef.current = null;
+        };
+    }, [gl, scene, camera, captureRef]);
+
+    return null;
 }
 
 /* =========================================================
    CONSTANTS
 ========================================================= */
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL;
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "/api";
 
 const MIN_ELEMENT_SIZE = 0.04;
-const MAX_ELEMENT_SIZE = 0.35;
+const MAX_IMAGE_SIZE = 0.85;
+const TEXT_PX_SCALE = 300; // 0.04 -> 12px, 0.50 -> 150px
+
+function createDuplicateElementId(type: DesignElement["type"]): string {
+    return `${type}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+const LUXURY_TEXT_COLORS = [
+    { label: "Gold", value: "#D4AF37" },
+    { label: "Obsidian", value: "#171717" },
+    { label: "Ivory", value: "#F7F5EF" },
+    { label: "Silver", value: "#C0C0C0" },
+    { label: "Bronze", value: "#B87333" },
+    { label: "Royal Blue", value: "#1E3A8A" },
+];
 
 const BODY_SURFACE_PADDING = 0.94;
 
@@ -224,21 +264,10 @@ function createEmptyElement(
     };
 }
 
+import { resolveMediaUrl } from "@/lib/mediaUrl";
+
 function getModelUrl(path: string | null): string | null {
-    if (!path) return null;
-
-    if (
-        path.startsWith("http://") ||
-        path.startsWith("https://")
-    ) {
-        return path;
-    }
-
-    const apiOrigin = API_URL
-        ? new URL(API_URL).origin
-        : "http://127.0.0.1:8000";
-
-    return `${apiOrigin}${path.startsWith("/") ? "" : "/"}${path}`;
+    return resolveMediaUrl(path, null);
 }
 
 /*
@@ -494,10 +523,10 @@ function DraggableElement({
 
         setIsDragging(true);
 
-        gl.domElement.style.cursor = "grabbing";
-
         try {
-            event.target.setPointerCapture(event.pointerId);
+            if (event.target instanceof Element) {
+                event.target.setPointerCapture(event.pointerId);
+            }
         } catch {
             // Ignore unsupported pointer capture.
         }
@@ -548,10 +577,11 @@ function DraggableElement({
 
         setIsDragging(false);
 
-        gl.domElement.style.cursor = "auto";
-
         try {
-            if (event.target.hasPointerCapture(event.pointerId)) {
+            if (
+                event.target instanceof Element &&
+                event.target.hasPointerCapture(event.pointerId)
+            ) {
                 event.target.releasePointerCapture(event.pointerId);
             }
         } catch {
@@ -1021,6 +1051,13 @@ export default function ProductCustomizer({
     const [backgroundPreset, setBackgroundPreset] =
         useState<BackgroundPreset>("studio");
 
+    const [isSaving, setIsSaving] = useState(false);
+    const saveLockRef = useRef(false);
+
+    const captureSnapshotRef = useRef<(() => Promise<Blob | null>) | null>(
+        null
+    );
+
     /*
      * Detect the selected product's award type.
      * The resulting configuration is used throughout
@@ -1029,7 +1066,7 @@ export default function ProductCustomizer({
 
     const awardType = useMemo(
         () => detectAwardType(product),
-        [product.product_type, product.product_name]
+        [product]
     );
 
     const positioning = POSITIONING_CONFIGS[awardType];
@@ -1049,12 +1086,21 @@ export default function ProductCustomizer({
             (element) => element.id === selectedElementId
         ) ?? null;
 
-    useEffect(() => {
+    const [prevProductId, setPrevProductId] = useState(product.id);
+    if (prevProductId !== product.id) {
+        setPrevProductId(product.id);
         setFrontDirection("+X");
         setBody(createEmptyArea());
         setSelectedElementId(null);
         setBackgroundPreset("studio");
-    }, [product.id]);
+    }
+
+    useEffect(() => {
+        document.body.style.cursor = isDragging ? "grabbing" : "auto";
+        return () => {
+            document.body.style.cursor = "auto";
+        };
+    }, [isDragging]);
 
     /* =====================================================
        ELEMENT OPERATIONS
@@ -1111,6 +1157,34 @@ export default function ProductCustomizer({
             ),
         }));
 
+        setSelectedElementId(null);
+    };
+
+    const duplicateSelectedElement = () => {
+        if (!selectedElement) return;
+        const copy: DesignElement = {
+            ...selectedElement,
+            id: createDuplicateElementId(selectedElement.type),
+            x: THREE.MathUtils.clamp(
+                selectedElement.x + 0.06,
+                -positioning.horizontalLimit,
+                positioning.horizontalLimit
+            ),
+            y: THREE.MathUtils.clamp(
+                selectedElement.y - 0.06,
+                positioning.verticalMin,
+                positioning.verticalMax
+            ),
+        };
+        setBody((previous) => ({
+            ...previous,
+            elements: [...previous.elements, copy],
+        }));
+        setSelectedElementId(copy.id);
+    };
+
+    const clearAllElements = () => {
+        setBody(createEmptyArea());
         setSelectedElementId(null);
     };
 
@@ -1171,15 +1245,27 @@ export default function ProductCustomizer({
        SAVE CUSTOMIZATION
     ===================================================== */
 
-    const handleSave = () => {
-        const customization: ProductCustomization = {
-            product_id: product.id,
-            front_direction: frontDirection,
-            background_color: selectedBackground.color,
-            body,
-        };
+    const handleSave = async () => {
+        if (saveLockRef.current || isSaving) return;
+        saveLockRef.current = true;
+        setIsSaving(true);
+        try {
+            const customization: ProductCustomization = {
+                product_id: product.id,
+                front_direction: frontDirection,
+                background_color: selectedBackground.color,
+                body,
+            };
 
-        onSave?.(customization);
+            const previewBlob = captureSnapshotRef.current
+                ? await captureSnapshotRef.current()
+                : null;
+
+            await onSave?.(customization, previewBlob);
+        } finally {
+            saveLockRef.current = false;
+            setIsSaving(false);
+        }
     };
 
     /* =====================================================
@@ -1187,22 +1273,25 @@ export default function ProductCustomizer({
     ===================================================== */
 
     return (
-        <div className="mt-6 rounded-xl border border-gray-200 bg-white p-5 xl:mt-0 xl:ml-6">
-            <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
+        <div className="mt-4 rounded-2xl border border-[#E6E0D4] bg-[#FAF9F6] p-3 shadow-sm sm:p-5 lg:p-6 xl:mt-0 xl:ml-6">
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_390px] lg:items-start">
 
-                {/* LEFT: 3D PREVIEW */}
+                {/* LEFT: 3D PREVIEW STUDIO */}
 
-                <div className="min-w-0">
-                    <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+                <div className="min-w-0 lg:sticky lg:top-6">
+                    <div className="overflow-hidden rounded-2xl border border-[#E5DEC9] bg-white shadow-[0_16px_45px_rgba(23,23,23,0.06)]">
 
-                        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-gray-200 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EFEAE0] bg-[#171717] px-5 py-4 text-white">
                             <div>
-                                <h2 className="text-base font-semibold tracking-tight text-gray-950">
-                                    3D Preview
-                                </h2>
+                                <div className="flex items-center gap-2">
+                                    <span className="h-2 w-2 rounded-full bg-[#D4AF37]" />
+                                    <h2 className="text-sm font-semibold uppercase tracking-[0.16em] text-[#E6C77E]">
+                                        3D Customization Studio
+                                    </h2>
+                                </div>
 
-                                <p className="mt-1 text-xs text-gray-600">
-                                    Drag elements across the available body design area. Use Release to deselect.
+                                <p className="mt-1 text-xs text-white/65">
+                                    Drag elements across the award surface. Click Release to orbit freely.
                                 </p>
                             </div>
 
@@ -1210,14 +1299,14 @@ export default function ProductCustomizer({
 
                                 {/* BACKGROUND */}
 
-                                <div className="flex items-center gap-2">
-                                    <span className="text-xs font-medium text-gray-700">
-                                        Background
+                                <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-1.5">
+                                    <span className="text-[11px] font-semibold uppercase tracking-wider text-white/70">
+                                        Backdrop
                                     </span>
 
                                     <div className="flex items-center gap-1.5">
                                         {BACKGROUND_OPTIONS.map((option) => (
-                                            <button
+                                            <Button
                                                 key={option.value}
                                                 type="button"
                                                 title={option.label}
@@ -1225,23 +1314,23 @@ export default function ProductCustomizer({
                                                 onClick={() =>
                                                     setBackgroundPreset(option.value)
                                                 }
-                                                className={`flex h-7 w-7 items-center justify-center rounded-full border ${
+                                                className={`flex h-6 w-6 items-center justify-center rounded-full border transition ${
                                                     backgroundPreset === option.value
-                                                        ? "border-blue-600 ring-2 ring-blue-100"
-                                                        : "border-gray-300 hover:border-gray-500"
+                                                        ? "border-[#D4AF37] ring-2 ring-[#D4AF37]/40 scale-110"
+                                                        : "border-white/25 hover:border-white/60"
                                                 }`}
                                             >
                                                 <span
-                                                    className="h-5 w-5 rounded-full border border-black/10"
+                                                    className="h-4 w-4 rounded-full border border-black/15"
                                                     style={{
                                                         backgroundColor: option.color,
                                                     }}
                                                 />
-                                            </button>
+                                            </Button>
                                         ))}
                                     </div>
 
-                                    <span className="text-xs text-gray-600">
+                                    <span className="hidden text-[11px] font-medium text-[#E6C77E] sm:inline">
                                         {selectedBackground.label}
                                     </span>
                                 </div>
@@ -1249,8 +1338,8 @@ export default function ProductCustomizer({
                                 {/* FRONT DIRECTION */}
 
                                 <div className="flex items-center gap-2">
-                                    <span className="text-xs font-medium text-gray-700">
-                                        Front
+                                    <span className="text-[11px] font-semibold uppercase tracking-wider text-white/70">
+                                        Face
                                     </span>
 
                                     <select
@@ -1263,7 +1352,7 @@ export default function ProductCustomizer({
 
                                             setSelectedElementId(null);
                                         }}
-                                        className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-800 outline-none focus:border-blue-500"
+                                        className="rounded-lg border border-white/20 bg-[#23221F] px-2.5 py-1.5 text-xs font-semibold text-[#E6C77E] outline-none focus:border-[#D4AF37]"
                                     >
                                         {FRONT_DIRECTIONS.map((direction) => (
                                             <option
@@ -1280,9 +1369,10 @@ export default function ProductCustomizer({
 
                         {/* CANVAS */}
 
-                        <div className="h-[520px] w-full">
+                        <div className="relative h-[380px] w-full sm:h-[480px] lg:h-[600px]">
                             {modelUrl ? (
                                 <Canvas
+                                    gl={{ preserveDrawingBuffer: true }}
                                     camera={{
                                         position: [7.5, 0, 0],
                                         fov: 45,
@@ -1290,6 +1380,9 @@ export default function ProductCustomizer({
                                         far: 1000,
                                     }}
                                 >
+                                    <CanvasSnapshotBridge
+                                        captureRef={captureSnapshotRef}
+                                    />
                                     <color
                                         attach="background"
                                         args={[selectedBackground.color]}
@@ -1348,13 +1441,14 @@ export default function ProductCustomizer({
                             )}
                         </div>
 
-                        <div className="flex items-center justify-between border-t border-gray-200 px-4 py-3">
-                            <span className="text-xs text-gray-600">
-                                Body customization
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EFEAE0] bg-[#FAF8F3] px-5 py-3">
+                            <span className="text-xs font-medium text-[#6F6A61]">
+                                Scroll to zoom &middot; Drag canvas to rotate &middot; Click element to edit
                             </span>
 
-                            <span className="text-xs font-medium text-gray-700">
-                                {body.elements.length} design element(s)
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E5DEC9] bg-white px-3 py-1 text-xs font-semibold text-[#171717]">
+                                <span className="h-1.5 w-1.5 rounded-full bg-[#D4AF37]" />
+                                {body.elements.length} design element{body.elements.length === 1 ? "" : "s"}
                             </span>
                         </div>
                     </div>
@@ -1364,63 +1458,53 @@ export default function ProductCustomizer({
 
                 <div className="min-w-0 space-y-4">
 
-                    <div className="px-1">
-                        <h2 className="text-lg font-semibold tracking-tight text-gray-800">
-                            Customize Product
-                        </h2>
+                    <div className="rounded-2xl border border-[#E5DEC9] bg-white p-4 shadow-sm">
+                        <div className="flex items-center justify-between gap-3">
+                            <div>
+                                <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#A8843D]">
+                                    Bespoke Editor
+                                </p>
+                                <h2 className="mt-0.5 text-lg font-bold tracking-tight text-[#171717]">
+                                    {product.product_name}
+                                </h2>
+                            </div>
 
-                        <p className="mt-1 text-sm text-gray-600">
-                            Personalize the body of your product.
-                        </p>
-
-                        <p className="mt-2 text-xs font-medium text-blue-700">
-                            Detected award type: {awardType.toUpperCase()}
-                        </p>
-                    </div>
-
-                    {/* DESIGN AREA */}
-
-                    <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-                        <div className="mb-2">
-                            <h3 className="text-sm font-semibold text-gray-950">
-                                Design Area
-                            </h3>
-
-                            <p className="mt-1 text-xs text-gray-600">
-                                Elements can only be added to the product body.
-                            </p>
-                        </div>
-
-                        <div className="rounded-lg bg-gray-50 px-3 py-2.5">
-                            <span className="text-sm font-semibold capitalize text-gray-800">
-                                Body
+                            <span className="rounded-full border border-[#D4AF37]/40 bg-[#FAF6EC] px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#987537]">
+                                {awardType}
                             </span>
                         </div>
+
+                        <p className="mt-1.5 text-xs text-[#6F6A61]">
+                            Add custom engraving text in exact pixel sizes or upload high-resolution artwork.
+                        </p>
                     </div>
 
                     {/* ADD ELEMENTS */}
 
-                    <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-                        <h3 className="text-sm font-semibold text-gray-950">
-                            Add Elements
-                        </h3>
+                    <div className="rounded-2xl border border-[#E5DEC9] bg-white p-4 shadow-sm">
+                        <div className="flex items-center justify-between">
+                            <div>
+                                <h3 className="text-sm font-bold text-[#171717]">
+                                    Add Design Elements
+                                </h3>
+                                <p className="mt-0.5 text-xs text-[#6F6A61]">
+                                    Place text or logo artwork onto the award body.
+                                </p>
+                            </div>
+                        </div>
 
-                        <p className="mt-1 text-xs text-gray-600">
-                            Add text or upload your own image.
-                        </p>
-
-                        <div className="mt-4 grid grid-cols-2 gap-2">
-                            <button
+                        <div className="mt-3.5 grid grid-cols-2 gap-2.5">
+                            <Button
                                 type="button"
                                 onClick={() => addElement("text")}
-                                className="flex items-center justify-center gap-2 rounded-lg border border-gray-300 px-3 py-2.5 text-sm font-medium text-gray-800 transition hover:bg-gray-50"
+                                className="flex items-center justify-center gap-2 rounded-xl border border-[#171717] bg-[#171717] px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#E6C77E] transition hover:bg-[#2B2923]"
                             >
-                                <span className="text-lg leading-none">T</span>
+                                <span className="font-serif text-base leading-none">T</span>
                                 Add Text
-                            </button>
+                            </Button>
 
-                            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-gray-300 px-3 py-2.5 text-sm font-medium text-gray-800">
-                                <span className="text-lg leading-none">+</span>
+                            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#C6A15B] bg-[#FAF6EC] px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#8B6A29] transition hover:bg-[#F3E9D2]">
+                                <span className="text-base leading-none">+</span>
                                 Add Image
 
                                 <input
@@ -1435,68 +1519,79 @@ export default function ProductCustomizer({
 
                     {/* ELEMENT LIST */}
 
-                    <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+                    <div className="rounded-2xl border border-[#E5DEC9] bg-white p-4 shadow-sm">
                         <div className="mb-3 flex items-center justify-between">
-                            <h3 className="text-sm font-semibold text-gray-950">
-                                Your Elements
-                            </h3>
+                            <div className="flex items-center gap-2">
+                                <h3 className="text-sm font-bold text-[#171717]">
+                                    Design Layers
+                                </h3>
+                                <span className="rounded-full bg-[#F5F1E7] px-2.5 py-0.5 text-xs font-bold text-[#987537]">
+                                    {body.elements.length}
+                                </span>
+                            </div>
 
-                            <span className="rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-700">
-                                {body.elements.length}
-                            </span>
+                            {body.elements.length > 0 && (
+                                <Button
+                                    type="button"
+                                    onClick={clearAllElements}
+                                    className="text-[11px] font-semibold text-red-600 hover:underline"
+                                >
+                                    Clear All
+                                </Button>
+                            )}
                         </div>
 
                         {body.elements.length === 0 ? (
-                            <div className="rounded-lg border border-dashed border-gray-300 bg-gray-50 px-4 py-6 text-center">
-                                <p className="text-sm font-medium text-gray-800">
-                                    No elements yet
+                            <div className="rounded-xl border border-dashed border-[#D8D1C2] bg-[#FAF9F6] px-4 py-6 text-center">
+                                <p className="text-sm font-semibold text-[#171717]">
+                                    Canvas is ready
                                 </p>
 
-                                <p className="mt-1 text-xs text-gray-600">
-                                    Add text or an image to start designing.
+                                <p className="mt-1 text-xs text-[#6F6A61]">
+                                    Click &ldquo;Add Text&rdquo; or &ldquo;Add Image&rdquo; above to begin.
                                 </p>
                             </div>
                         ) : (
-                            <div className="max-h-48 space-y-2 overflow-y-auto">
+                            <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
                                 {body.elements.map((element, index) => (
-                                    <button
+                                    <Button
                                         type="button"
                                         key={element.id}
                                         onClick={() =>
                                             setSelectedElementId(element.id)
                                         }
-                                        className={`flex w-full items-center justify-between rounded-lg border p-3 text-left transition ${
+                                        className={`flex w-full items-center justify-between rounded-xl border p-3 text-left transition ${
                                             selectedElementId === element.id
-                                                ? "border-blue-500 bg-blue-50"
-                                                : "border-gray-200 bg-white hover:bg-gray-50"
+                                                ? "border-[#D4AF37] bg-[#FAF6EC] shadow-sm"
+                                                : "border-[#ECE8DF] bg-white hover:border-[#C6A15B]/60"
                                         }`}
                                     >
                                         <span className="min-w-0">
-                                            <span className="block truncate text-sm font-medium text-gray-900">
+                                            <span className="block truncate text-xs font-bold text-[#171717]">
                                                 {element.type === "text"
                                                     ? `Text ${index + 1}: ${element.text || "Untitled"}`
                                                     : `Image ${index + 1}`}
                                             </span>
 
-                                            <span className="mt-0.5 block text-xs text-gray-600">
+                                            <span className="mt-0.5 block text-[11px] text-[#6F6A61]">
                                                 {element.type === "text"
-                                                    ? "Text element"
-                                                    : "Image element"}
+                                                    ? `${Math.round(element.size * TEXT_PX_SCALE)} px · ${element.fontFamily}`
+                                                    : `Scale ${Math.round(element.size * 100)}%`}
                                             </span>
                                         </span>
 
                                         <span
-                                            className={`shrink-0 text-xs font-semibold ${
+                                            className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
                                                 selectedElementId === element.id
-                                                    ? "text-blue-700"
-                                                    : "text-gray-600"
+                                                    ? "bg-[#171717] text-[#E6C77E]"
+                                                    : "bg-[#F5F1E7] text-[#8B6A29]"
                                             }`}
                                         >
                                             {selectedElementId === element.id
-                                                ? "Selected"
+                                                ? "Active"
                                                 : "Edit"}
                                         </span>
-                                    </button>
+                                    </Button>
                                 ))}
                             </div>
                         )}
@@ -1505,25 +1600,25 @@ export default function ProductCustomizer({
                     {/* ELEMENT SETTINGS */}
 
                     {selectedElement && (
-                        <div className="rounded-xl border border-blue-200 bg-white p-4 shadow-sm">
-                            <div className="mb-4 flex items-center justify-between">
+                        <div className="rounded-2xl border border-[#D4AF37]/60 bg-white p-4 shadow-sm">
+                            <div className="mb-4 flex items-center justify-between border-b border-[#F1EDE4] pb-3">
                                 <div>
-                                    <h3 className="text-sm font-semibold text-gray-950">
-                                        Element Settings
+                                    <h3 className="text-sm font-bold text-[#171717]">
+                                        Element Properties
                                     </h3>
 
-                                    <p className="mt-1 text-xs text-gray-600">
-                                        Adjust the selected element.
+                                    <p className="mt-0.5 text-xs text-[#6F6A61]">
+                                        Fine-tune typography, scale, and placement.
                                     </p>
                                 </div>
 
-                                <button
+                                <Button
                                     type="button"
                                     onClick={() => setSelectedElementId(null)}
-                                    className="rounded-md px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+                                    className="rounded-lg border border-[#E5DEC9] px-2.5 py-1 text-xs font-semibold text-[#8B6A29] hover:bg-[#FAF6EC]"
                                 >
                                     Release
-                                </button>
+                                </Button>
                             </div>
 
                             <div className="space-y-4">
@@ -1545,8 +1640,8 @@ export default function ProductCustomizer({
                                                     })
                                                 }
                                                 rows={3}
-                                                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 outline-none focus:border-blue-500"
-                                                placeholder="Enter your text"
+                                                className="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm text-gray-900 outline-none focus:border-[#D4AF37]"
+                                                placeholder="Enter your engraving text"
                                             />
                                         </div>
 
@@ -1555,7 +1650,7 @@ export default function ProductCustomizer({
                                                 Text Color
                                             </label>
 
-                                            <div className="flex items-center gap-3">
+                                            <div className="flex flex-wrap items-center gap-2">
                                                 <input
                                                     type="color"
                                                     value={selectedElement.color}
@@ -1564,12 +1659,31 @@ export default function ProductCustomizer({
                                                             color: event.target.value,
                                                         })
                                                     }
-                                                    className="h-10 w-12 cursor-pointer rounded-lg border border-gray-300 bg-white p-1"
+                                                    className="h-9 w-11 cursor-pointer rounded-lg border border-gray-300 bg-white p-1"
                                                 />
 
-                                                <span className="text-sm font-medium uppercase text-gray-700">
-                                                    {selectedElement.color}
-                                                </span>
+                                                {LUXURY_TEXT_COLORS.map((swatch) => (
+                                                    <Button
+                                                        key={swatch.value}
+                                                        type="button"
+                                                        title={swatch.label}
+                                                        onClick={() =>
+                                                            updateSelectedElement({
+                                                                color: swatch.value,
+                                                            })
+                                                        }
+                                                        className={`h-7 w-7 rounded-full border transition ${
+                                                            selectedElement.color.toLowerCase() ===
+                                                            swatch.value.toLowerCase()
+                                                                ? "border-[#171717] ring-2 ring-[#D4AF37]"
+                                                                : "border-gray-300 hover:scale-110"
+                                                        }`}
+                                                        style={{
+                                                            backgroundColor:
+                                                                swatch.value,
+                                                        }}
+                                                    />
+                                                ))}
                                             </div>
                                         </div>
 
@@ -1585,7 +1699,7 @@ export default function ProductCustomizer({
                                                         fontFamily: event.target.value,
                                                     })
                                                 }
-                                                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-800 outline-none focus:border-blue-500"
+                                                className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-800 outline-none focus:border-[#D4AF37]"
                                             >
                                                 {FONT_OPTIONS.map((font) => (
                                                     <option
@@ -1600,34 +1714,109 @@ export default function ProductCustomizer({
                                     </>
                                 )}
 
-                                {/* SIZE */}
+                                {/* SIZE (PX FOR TEXT, LARGER SCALE FOR IMAGE) */}
 
-                                <div className="border-t border-gray-100 pt-4">
-                                    <div>
-                                        <div className="mb-2 flex justify-between">
-                                            <label className="text-xs font-semibold text-gray-700">
-                                                Size
-                                            </label>
+                                <div className="border-t border-[#F1EDE4] pt-4">
+                                    {selectedElement.type === "text" ? (
+                                        <div>
+                                            <div className="mb-2 flex items-center justify-between gap-2">
+                                                <label className="text-xs font-semibold text-gray-700">
+                                                    Text Size (px)
+                                                </label>
 
-                                            <span className="text-xs font-medium text-gray-700">
-                                                {Math.round(selectedElement.size * 100)}%
-                                            </span>
+                                                <div className="flex items-center gap-1">
+                                                    <input
+                                                        type="number"
+                                                        min={12}
+                                                        max={150}
+                                                        value={Math.round(
+                                                            selectedElement.size *
+                                                                TEXT_PX_SCALE
+                                                        )}
+                                                        onChange={(event) => {
+                                                            const px = Number(
+                                                                event.target.value
+                                                            );
+                                                            if (
+                                                                Number.isNaN(px)
+                                                            )
+                                                                return;
+                                                            const clampedPx =
+                                                                THREE.MathUtils.clamp(
+                                                                    px,
+                                                                    12,
+                                                                    150
+                                                                );
+                                                            updateSelectedElement(
+                                                                {
+                                                                    size:
+                                                                        clampedPx /
+                                                                        TEXT_PX_SCALE,
+                                                                }
+                                                            );
+                                                        }}
+                                                        className="w-16 rounded-lg border border-gray-300 px-2 py-1 text-right text-xs font-semibold text-gray-900 outline-none focus:border-[#D4AF37]"
+                                                    />
+                                                    <span className="text-xs font-semibold text-gray-500">
+                                                        px
+                                                    </span>
+                                                </div>
+                                            </div>
+
+                                            <input
+                                                type="range"
+                                                min={12}
+                                                max={150}
+                                                step={1}
+                                                value={Math.round(
+                                                    selectedElement.size *
+                                                        TEXT_PX_SCALE
+                                                )}
+                                                onChange={(event) =>
+                                                    updateSelectedElement({
+                                                        size:
+                                                            Number(
+                                                                event.target
+                                                                    .value
+                                                            ) / TEXT_PX_SCALE,
+                                                    })
+                                                }
+                                                className="w-full accent-[#171717]"
+                                            />
                                         </div>
+                                    ) : (
+                                        <div>
+                                            <div className="mb-2 flex justify-between">
+                                                <label className="text-xs font-semibold text-gray-700">
+                                                    Image Size
+                                                </label>
 
-                                        <input
-                                            type="range"
-                                            min={MIN_ELEMENT_SIZE}
-                                            max={MAX_ELEMENT_SIZE}
-                                            step={0.01}
-                                            value={selectedElement.size}
-                                            onChange={(event) =>
-                                                updateSelectedElement({
-                                                    size: Number(event.target.value),
-                                                })
-                                            }
-                                            className="w-full accent-gray-900"
-                                        />
-                                    </div>
+                                                <span className="text-xs font-bold text-[#987537]">
+                                                    {Math.round(
+                                                        selectedElement.size *
+                                                            100
+                                                    )}
+                                                    %
+                                                </span>
+                                            </div>
+
+                                            <input
+                                                type="range"
+                                                min={MIN_ELEMENT_SIZE}
+                                                max={MAX_IMAGE_SIZE}
+                                                step={0.01}
+                                                value={selectedElement.size}
+                                                onChange={(event) =>
+                                                    updateSelectedElement({
+                                                        size: Number(
+                                                            event.target.value
+                                                        ),
+                                                    })
+                                                }
+                                                className="w-full accent-[#171717]"
+                                            />
+                                        </div>
+                                    )}
 
                                     {/* ROTATION */}
 
@@ -1653,17 +1842,55 @@ export default function ProductCustomizer({
                                                     rotation: Number(event.target.value),
                                                 })
                                             }
-                                            className="w-full accent-gray-900"
+                                            className="w-full accent-[#171717]"
                                         />
                                     </div>
                                 </div>
 
-                                {/* POSITION */}
+                                {/* POSITION & QUICK ALIGN */}
 
-                                <div className="border-t border-gray-100 pt-4">
-                                    <h4 className="mb-3 text-xs font-semibold text-gray-800">
-                                        Position
-                                    </h4>
+                                <div className="border-t border-[#F1EDE4] pt-4">
+                                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                        <h4 className="text-xs font-bold text-[#171717]">
+                                            Position &amp; Alignment
+                                        </h4>
+
+                                        <div className="flex gap-1.5">
+                                            <Button
+                                                type="button"
+                                                onClick={() =>
+                                                    updateSelectedElement({
+                                                        x: 0,
+                                                    })
+                                                }
+                                                className="rounded-md border border-[#E5DEC9] bg-[#FAF9F6] px-2 py-1 text-[10px] font-semibold text-[#171717] hover:border-[#D4AF37]"
+                                            >
+                                                Center H
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                onClick={() =>
+                                                    updateSelectedElement({
+                                                        y: positioning.defaultY,
+                                                    })
+                                                }
+                                                className="rounded-md border border-[#E5DEC9] bg-[#FAF9F6] px-2 py-1 text-[10px] font-semibold text-[#171717] hover:border-[#D4AF37]"
+                                            >
+                                                Center V
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                onClick={() =>
+                                                    updateSelectedElement({
+                                                        rotation: 0,
+                                                    })
+                                                }
+                                                className="rounded-md border border-[#E5DEC9] bg-[#FAF9F6] px-2 py-1 text-[10px] font-semibold text-[#171717] hover:border-[#D4AF37]"
+                                            >
+                                                0°
+                                            </Button>
+                                        </div>
+                                    </div>
 
                                     <div className="grid grid-cols-2 gap-3">
                                         <div>
@@ -1682,7 +1909,7 @@ export default function ProductCustomizer({
                                                         x: Number(event.target.value),
                                                     })
                                                 }
-                                                className="w-full accent-gray-900"
+                                                className="w-full accent-[#171717]"
                                             />
 
                                             <p className="mt-1 text-xs text-gray-500">
@@ -1710,7 +1937,7 @@ export default function ProductCustomizer({
                                                         y: Number(event.target.value),
                                                     })
                                                 }
-                                                className="w-full accent-gray-900"
+                                                className="w-full accent-[#171717]"
                                             />
 
                                             <p className="mt-1 text-xs text-gray-500">
@@ -1718,40 +1945,43 @@ export default function ProductCustomizer({
                                             </p>
                                         </div>
                                     </div>
-
-                                    <p className="mt-3 text-xs text-gray-500">
-                                        {awardType.toUpperCase()} positioning limits: X ±
-                                        {positioning.horizontalLimit.toFixed(2)}, Y{" "}
-                                        {positioning.verticalMin.toFixed(2)} to{" "}
-                                        {positioning.verticalMax.toFixed(2)}
-                                    </p>
                                 </div>
 
-                                {/* DELETE */}
+                                {/* DUPLICATE & DELETE */}
 
-                                <button
-                                    type="button"
-                                    onClick={deleteElement}
-                                    className="w-full rounded-lg border border-red-200 bg-white px-4 py-2.5 text-sm font-semibold text-red-600 transition hover:bg-red-50"
-                                >
-                                    Delete Element
-                                </button>
+                                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                                    <Button
+                                        type="button"
+                                        onClick={duplicateSelectedElement}
+                                        className="rounded-xl border border-[#E5DEC9] bg-[#FAF9F6] px-3 py-2.5 text-xs font-semibold text-[#171717] transition hover:border-[#D4AF37]"
+                                    >
+                                        Duplicate
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        onClick={deleteElement}
+                                        className="rounded-xl border border-red-200 bg-white px-3 py-2.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+                                    >
+                                        Delete
+                                    </Button>
+                                </div>
                             </div>
                         </div>
                     )}
 
                     {/* SAVE */}
 
-                    <button
+                    <Button
                         type="button"
-                        onClick={handleSave}
-                        className="w-full rounded-xl bg-gray-950 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-gray-800"
+                        disabled={isSaving}
+                        onClick={() => void handleSave()}
+                        className="w-full rounded-xl bg-gradient-to-r from-[#C6A15B] to-[#E6C77E] px-5 py-4 text-sm font-bold tracking-wide text-[#171717] shadow-[0_8px_24px_rgba(198,161,91,0.22)] transition hover:from-[#D4AF37] hover:to-[#F0D58F] disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                        Save Customization
-                    </button>
+                        {isSaving ? "Saving Customization..." : "Save Customization"}
+                    </Button>
 
-                    <p className="text-center text-xs leading-relaxed text-gray-600">
-                        Your body design changes will be included in your customization.
+                    <p className="text-center text-xs leading-relaxed text-[#6F6A61]">
+                        Your 3D design snapshot and specifications will be saved directly to your order history.
                     </p>
                 </div>
             </div>
